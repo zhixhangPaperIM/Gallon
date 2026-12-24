@@ -1,6 +1,6 @@
 # Gallon
 
-Windows 优先的个人 Agent 核心，提供 `paperim` CLI、本地 HTTP API、统一插件协议、SKILL 引用式加载、审批流和 HTTP/子进程 Agent 适配器。
+Windows 优先的个人 Agent 核心，提供 `gallon` CLI、本地 HTTP API、统一插件协议、SKILL 引用式加载、审批流和 HTTP/子进程 Agent 适配器。
 
 ## 快速开始
 
@@ -23,7 +23,7 @@ Windows 安装：
 npm run install:windows
 ```
 
-安装脚本会运行完整检查、建立全局 `paperim` CLI，并在桌面和开始菜单创建 `Gallon.lnk`。启动服务时会在 Windows 通知区域显示 Gallon 图标；右键图标可重启或退出 Gallon，双击图标可打开控制台。
+安装脚本会运行完整检查、建立全局 `gallon` CLI（`paperim` 和 `personal-agent` 保留为兼容别名），并在桌面和开始菜单创建 `Gallon.lnk`。启动服务时会在 Windows 通知区域显示 Gallon 图标；右键图标可重启或退出 Gallon，双击图标可打开控制台。
 
 ## 多 Agent 协作
 
@@ -34,10 +34,10 @@ npm run install:windows
 每次提交、通过或退回会保存检查点。打开任务详情的 **检查点与产物**，可以查看历史版本或从某次交接另开分支。分支默认暂停，不会回滚磁盘文件，也不会继承执行审批。重启时，只接续尚未领取且审批有效的阶段。写任务中断或取消后，如无法确定旧执行者已停止，在 **待核对** 中打开原任务，核对进程和产物后再解除占用。
 
 ```powershell
-paperim collab agents list
-paperim collab workflow create "实现并审核功能" --stages "builder:worker,reviewer:reviewer,integrator:worker"
-paperim collab workflow list
-paperim collab workflow inspect <workflow-id>
+gallon collab agents list
+gallon collab workflow create "实现并审核功能" --stages "builder:worker,reviewer:reviewer,integrator:worker"
+gallon collab workflow list
+gallon collab workflow inspect <workflow-id>
 gallon collab scheduler --json
 gallon collab recover --dry-run
 gallon collab workflow status <workflow-id>
@@ -59,7 +59,7 @@ Codex++ 对话以只读权限运行；将 Codex++ 连接为 Agent 后，worker �
 命令行可将当前 Codex++ 配置注册为 Agent：
 
 ```powershell
-paperim collab agents register codex Codex --codex
+gallon collab agents register codex Codex --codex
 ```
 
 在 **Agents → 模型** 或首页选中执行 Agent 后，点击模型按钮即可更改该 Agent 的模型，也可在连接时设置。保存仅影响新建任务。Codex++ 本地 CLI 可固定本机目录中的模型、使用 CLI 默认，或跟随 Gallon（对话模型不是 Codex++ 时使用 CLI 默认）。其他连接可从目录选择或输入自定义 ID；Gallon 将 ID 放在收件箱的 `stage.model` 或 HTTP / JSONL 的 `context.model` 中，由接收端决定是否采用。不会改变连接方式或自动转发到模型供应商。
@@ -77,7 +77,7 @@ paperim collab agents register codex Codex --codex
 $env:PERSONAL_AGENT_MODEL_BASE_URL = "https://api.example.com/v1"
 $env:PERSONAL_AGENT_MODEL = "your-model"
 $env:PERSONAL_AGENT_API_KEY = "..."
-paperim task run "请给出当前项目的结构建议"
+gallon task run "请给出当前项目的结构建议"
 ```
 
 没有选择或配置可用模型时，插件任务仍可离线运行；模型任务会返回明确错误。
@@ -85,7 +85,7 @@ paperim task run "请给出当前项目的结构建议"
 ## 直接调用插件
 
 ```powershell
-paperim task run "列出当前目录" `
+gallon task run "列出当前目录" `
   --plugin builtin.files `
   --action file.list `
   --input '{"path":"."}'
@@ -94,8 +94,8 @@ paperim task run "列出当前目录" `
 需要写入或执行命令时，任务会进入 `waiting_approval`：
 
 ```powershell
-paperim task approve <task-id>
-paperim task reject <task-id>
+gallon task approve <task-id>
+gallon task reject <task-id>
 ```
 
 ## HTTP API
@@ -117,7 +117,7 @@ Invoke-RestMethod http://127.0.0.1:37421/tasks `
 - 用户插件：`%APPDATA%\personal-agent\plugins`
 - 状态文件：`%APPDATA%\personal-agent\state.json`
 - 默认 SKILL 根目录：`%USERPROFILE%\.codex\skills`
-- 可用环境变量见 `paperim --help`
+- 可用环境变量见 `gallon --help`
 
 插件必须带有 `plugin.json`，核心只发现和启用显式允许的外部插件。全局 SKILL 只读发现，默认 allowlist 在 `src/config.ts` 中定义，也可以通过 `PERSONAL_AGENT_SKILL_ALLOWLIST` 覆盖。
 

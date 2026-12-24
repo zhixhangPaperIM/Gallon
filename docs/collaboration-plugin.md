@@ -153,11 +153,11 @@ POST /collaboration/workflows/{workflowId}/messages
 ## CLI
 
 ```text
-paperim collab agents list
-paperim collab workflow list
-paperim collab workflow create "Implement and verify" --stages "builder:worker,reviewer:reviewer"
-paperim collab workflow inspect <workflow-id>
-paperim collab stage submit <workflow-id> <stage-id> --agent builder --result '{"ok":true}'
-paperim collab stage approve <workflow-id> <stage-id> --agent reviewer --review '{"passed":true}'
-paperim collab stage reject <workflow-id> <stage-id> --agent reviewer --review '"Add tests"'
+gallon collab agents list
+gallon collab workflow list
+gallon collab workflow create "Implement and verify" --stages "builder:worker,reviewer:reviewer"
+gallon collab workflow inspect <workflow-id>
+gallon collab stage submit <workflow-id> <stage-id> --agent builder --result '{"ok":true}'
+gallon collab stage approve <workflow-id> <stage-id> --agent reviewer --review '{"passed":true}'
+gallon collab stage reject <workflow-id> <stage-id> --agent reviewer --review '"Add tests"'
 ```

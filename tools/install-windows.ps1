@@ -29,7 +29,7 @@ Gallon 安装完成
 
 桌面入口：$shortcutPath
 开始菜单：$startShortcutPath
-CLI：paperim（兼容：personal-agent）
+CLI：gallon（兼容：paperim、personal-agent）
 HTTP API：http://127.0.0.1:37421
 MCP Bridge：$ProjectRoot\tools\paperim-mcp.mjs
 缓存：本项目未发现独立缓存目录，运行状态保留在 %APPDATA%\personal-agent
@@ -45,4 +45,4 @@ MCP Bridge：$ProjectRoot\tools\paperim-mcp.mjs
 
 Write-Host "Gallon installed."
 Write-Host "Desktop shortcut: $shortcutPath"
-Write-Host "CLI: paperim (compatibility alias: personal-agent)"
+Write-Host "CLI: gallon (compatibility aliases: paperim, personal-agent)"
