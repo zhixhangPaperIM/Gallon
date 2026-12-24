@@ -74,6 +74,7 @@ export type CollaborationStageRole = "worker" | "reviewer" | "custom";
 export interface CollaborationAgent {
   id: string;
   name: string;
+  model?: string;
   endpoint?: string;
   protocol?: "http" | "process" | "local" | "codex";
   capabilities?: string[];
@@ -87,6 +88,8 @@ export interface CollaborationStage {
   workflowId: string;
   index: number;
   agentId: string;
+  /** Resolved at workflow creation. An empty string means the Codex CLI default. */
+  model?: string;
   role: CollaborationStageRole;
   instruction: string;
   status: CollaborationStageStatus;
@@ -94,15 +97,58 @@ export interface CollaborationStage {
   result?: unknown;
   review?: unknown;
   attempt?: number;
+  retries?: number;
+  rejections?: number;
+  artifact?: { id: string; version: number; digest: string };
+  decision?: {
+    action: "approve" | "reject";
+    artifactId: string;
+    version: number;
+    reviewer: string;
+    at: string;
+  };
   handoff?: {
     previousStageId: string;
     previousAgentId: string;
     previousResult?: unknown;
     review?: unknown;
+    artifact?: CollaborationStage["artifact"];
   };
   error?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SchedulerLimits {
+  global: number;
+  workspace: number;
+  perAgent: number;
+  leaseSeconds: number;
+}
+
+export interface DispatchLease {
+  owner: string;
+  pid: number;
+  epoch: number;
+  workspace: string;
+  access: "read" | "write";
+  startedAt: string;
+  heartbeatAt: string;
+  expiresAt: string;
+}
+
+export interface StageCheckpoint {
+  id: string;
+  stageId: string;
+  attempt: number;
+  at: string;
+  action: "submit" | "approve" | "reject";
+  artifactId: string;
+  version: number;
+  dispatchId?: string;
+  receipt: string;
+  requestId?: string;
+  nextStageId?: string;
 }
 
 export interface CollaborationWorkflow {
@@ -111,9 +157,19 @@ export interface CollaborationWorkflow {
   status: CollaborationWorkflowStatus;
   currentStageId?: string;
   revision?: number;
-  dispatch?: "waiting_approval" | "running" | "waiting_agent" | "paused";
+  dispatch?: "waiting_approval" | "queued" | "running" | "waiting_agent" | "paused";
   approvalId?: string;
   dispatchId?: string;
+  queueSeq?: number;
+  queuedAt?: string;
+  lease?: DispatchLease;
+  leaseEpoch?: number;
+  verification?: { dispatchId: string; workspace: string; reason: string; since: string };
+  checkpoints?: StageCheckpoint[];
+  parent?: { workflowId: string; checkpointId: string; artifactId:string; digest:string };
+  requestId?: string;
+  requestHash?: string;
+  taskHandle?: {id:string; createdAt:string; form:boolean};
   stages: CollaborationStage[];
   createdAt: string;
   updatedAt: string;
@@ -134,6 +190,7 @@ export interface CollaborationMessage {
 
 export interface CollaborationEvent {
   id: string;
+  seq?: number;
   workflowId: string;
   type: string;
   data?: unknown;

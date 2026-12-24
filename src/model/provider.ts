@@ -84,6 +84,18 @@ export async function listCodexCliModels(cliPath = codexCliPath()): Promise<Code
   }
 }
 
+export async function validateCodexModel(value: unknown, listModels: () => Promise<CodexModelCatalog> = listCodexCliModels) {
+  if (typeof value !== "string") throw new Error("Invalid Codex model");
+  const model = value.trim();
+  if (model) {
+    const catalog = await listModels();
+    if (!catalog.available || !catalog.models.some(item => item.id === model)) {
+      throw new Error("Select a model from the connected Codex++ catalog");
+    }
+  }
+  return model;
+}
+
 function localMagpieBaseUrl(value = process.env.PERSONAL_AGENT_MAGPIE_BASE_URL): string {
   const url = new URL(value || "http://127.0.0.1:3425/v1");
   if (!["127.0.0.1", "localhost", "::1"].includes(url.hostname)

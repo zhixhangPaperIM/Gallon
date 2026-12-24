@@ -7,7 +7,7 @@ import type {
 } from "../types.js";
 import { ApprovalService } from "../approval/service.js";
 import { EventBus } from "../events/bus.js";
-import { CodexCliModelProvider, codexCliPath, listCodexCliModels, listMagpieModels,
+import { CodexCliModelProvider, codexCliPath, listCodexCliModels, listMagpieModels, validateCodexModel,
   OpenAICompatibleProvider, type ModelProvider } from "../model/provider.js";
 import { PluginRegistry } from "../plugins/registry.js";
 import {
@@ -89,7 +89,6 @@ const GALLON_CONVERSATION_TOOLS = [
         required: ["workflowId"],
         properties: {
           workflowId: { type: "string" },
-          approvalId: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -116,7 +115,8 @@ export class Orchestrator {
   readonly events: EventBus;
   readonly collaboration: CollaborationService;
   private readonly controllers = new Map<string, AbortController>();
-  private readonly collaborationRuns = new Set<string>();
+  private dispatchTimer?: NodeJS.Timeout;
+  private dispatchStopped = false;
 
   constructor(
     private readonly config: PersonalAgentConfig,
@@ -143,8 +143,9 @@ export class Orchestrator {
         return { ok: true, data: await this.collaboration.registerAgent({
           id: String(value.id ?? ""),
           name: String(value.name ?? ""),
+          model: value.model,
           endpoint: typeof value.endpoint === "string" ? value.endpoint : undefined,
-          protocol: value.protocol === "http" || value.protocol === "process" || value.protocol === "local"
+          protocol: value.protocol === "http" || value.protocol === "process" || value.protocol === "local" || value.protocol === "codex"
             ? value.protocol
             : "local",
           capabilities: Array.isArray(value.capabilities)
@@ -205,6 +206,7 @@ export class Orchestrator {
           String(value.stageId ?? ""),
           value.result,
           typeof value.agentId === "string" ? value.agentId : undefined,
+          typeof value.revision === "number" ? value.revision : undefined,
         ) };
       }
       if (action === "collaboration.stage.approve") {
@@ -213,6 +215,7 @@ export class Orchestrator {
           String(value.stageId ?? ""),
           value.review,
           typeof value.agentId === "string" ? value.agentId : undefined,
+          typeof value.revision === "number" ? value.revision : undefined,
         ) };
       }
       if (action === "collaboration.stage.reject") {
@@ -221,6 +224,7 @@ export class Orchestrator {
           String(value.stageId ?? ""),
           value.review,
           typeof value.agentId === "string" ? value.agentId : undefined,
+          typeof value.revision === "number" ? value.revision : undefined,
         ) };
       }
       return { ok: false, error: `Unknown collaboration action: ${action}` };
@@ -229,10 +233,42 @@ export class Orchestrator {
     }
   }
 
-  async startCollaboration(workflowId: string, approvalId?: string) {
-    const workflow = this.collaboration.prepare(workflowId, this.config.workspace, approvalId);
-    if (workflow.dispatch === "running") this.pump(workflowId);
+  async startCollaboration(workflowId: string, approvalId?: string, task?: {form:boolean}) {
+    const workflow = this.collaboration.prepare(workflowId, this.config.workspace, approvalId, task);
+    if (workflow.dispatch === "queued") {
+      this.resumeQueuedCollaborations();
+      return this.collaboration.getWorkflow(workflowId)!;
+    }
     return workflow;
+  }
+
+  startScheduler() {
+    this.dispatchStopped = false;
+    this.collaboration.recover(this.config.workspace);
+    this.resumeQueuedCollaborations();
+    this.dispatchTimer ??= setInterval(() => {
+      try {
+        const jobs = this.collaboration.listWorkflows();
+        if (jobs.some(w => w.dispatchId && (!w.lease || Date.parse(w.lease.expiresAt) <= Date.now()))) {
+          this.collaboration.recover(this.config.workspace);
+        }
+        if (jobs.some(w => w.dispatch === "queued")) this.resumeQueuedCollaborations();
+      } catch (error) { console.error("Scheduler reconciliation failed", error); }
+    }, 3000).unref();
+  }
+
+  stopScheduler() {
+    this.dispatchStopped = true;
+    clearInterval(this.dispatchTimer);
+    this.dispatchTimer = undefined;
+  }
+
+  resumeQueuedCollaborations() {
+    while (!this.dispatchStopped) {
+      const job = this.collaboration.claim(undefined,this.config.workspace);
+      if (!job) return;
+      this.pump(job);
+    }
   }
 
   conversationModel(): ConversationModelSelection {
@@ -290,14 +326,7 @@ export class Orchestrator {
       return selection;
     }
     if (candidate.provider !== "codex-cli") throw new Error("Unknown conversation model provider");
-    if (candidate.model !== undefined && typeof candidate.model !== "string") throw new Error("Invalid Codex model");
-    const model = typeof candidate.model === "string" ? candidate.model.trim() : "";
-    if (model) {
-      const catalog = await listCodexCliModels(codexCliPath());
-      if (!catalog.available || !catalog.models.some(item => item.id === model)) {
-        throw new Error("Select a model from the connected Codex++ catalog");
-      }
-    }
+    const model = await validateCodexModel(candidate.model === undefined ? "" : candidate.model);
     const selection = { provider: "codex-cli" as const, ...(model ? { model } : {}) };
     await this.state.setConversationModel(selection);
     return selection;
@@ -403,8 +432,8 @@ export class Orchestrator {
     workflowIds: Set<string>,
   ): Promise<unknown> {
     if (name === "gallon_list_agents") {
-      return this.collaboration.listAgents().map(({ id, name, protocol, status, capabilities }) => ({
-        id, name, protocol, status, capabilities,
+      return this.collaboration.listAgents().map(({ id, name, protocol, status, capabilities, model }) => ({
+        id, name, protocol, status, capabilities, model,
       }));
     }
     if (name === "gallon_create_workflow") {
@@ -436,9 +465,8 @@ export class Orchestrator {
     }
     if (name === "gallon_start_workflow") {
       if (typeof args.workflowId !== "string" || !args.workflowId) throw new Error("A workflowId is required");
-      if (args.approvalId !== undefined && typeof args.approvalId !== "string") throw new Error("Invalid approvalId");
-      const workflow = await this.startCollaboration(args.workflowId,
-        typeof args.approvalId === "string" ? args.approvalId : undefined);
+      if (args.approvalId !== undefined) throw new Error("Approval must be granted by the user in Gallon");
+      const workflow = await this.startCollaboration(args.workflowId);
       workflowIds.add(workflow.id);
       return { workflowId: workflow.id, status: workflow.status, dispatch: workflow.dispatch,
         currentStageId: workflow.currentStageId, approvalId: workflow.approvalId };
@@ -457,33 +485,25 @@ export class Orchestrator {
     return this.conversationProvider();
   }
 
-  cancelCollaboration(key: string) {
-    const workflow = this.collaboration.cancel(key);
+  cancelCollaboration(key: string, taskId?:string, approvalId?:string) {
+    const workflow = this.collaboration.cancel(key,taskId,approvalId);
     this.controllers.get(key)?.abort();
+    this.resumeQueuedCollaborations();
     return workflow;
   }
 
-  private pump(key:string) {
-    if (this.collaborationRuns.has(key)) return;
-    this.collaborationRuns.add(key);
-    void this.driveCollaboration(key).catch(async error => {
-      const w = this.collaboration.getWorkflow(key);
-      if (w?.status === "active" && w.currentStageId) {
-        await this.collaboration.failStage(key,w.currentStageId,String(error),w.dispatchId);
-      }
-    }).catch(() => console.error("Could not persist workflow failure", key)).finally(() => {
-      this.collaborationRuns.delete(key);
-      this.controllers.delete(key);
-    });
-  }
-
-  private async driveCollaboration(key:string) {
+  private pump(job: NonNullable<ReturnType<CollaborationService["claim"]>>) {
+    const {workflow,stage,agent,dispatchId,leaseSeconds} = job;
+    const key = workflow.id;
     const controller = new AbortController();
     this.controllers.set(key,controller);
-    while (!controller.signal.aborted) {
-      const job = this.collaboration.claim(key,this.config.workspace);
-      if (!job) return;
-      const {workflow,stage,agent,dispatchId} = job;
+    const heartbeat = setInterval(() => {
+      try {
+        if (!this.collaboration.renew(key,dispatchId,leaseSeconds)) controller.abort();
+      } catch { controller.abort(); }
+    }, Math.floor(leaseSeconds * 1000 / 3)).unref();
+    let uncertain = true;
+    const run = async () => {
       const adapter = agent.protocol === "codex"
         ? undefined
         : agent.protocol === "process"
@@ -492,19 +512,22 @@ export class Orchestrator {
       const messages = this.collaboration.getMessages(key).filter(m => m.type === "message" && (!m.toAgentId || m.toAgentId === agent.id));
       const invocation = { taskId:dispatchId, instruction:stage.instruction, capabilities:agent.capabilities,
         context:{ workflowId:key, workflowInstruction:workflow.instruction, stageId:stage.id, role:stage.role,
-          agentId:agent.id, attempt:stage.attempt, input:stage.input, handoff:stage.handoff, messages,
+          agentId:agent.id, attempt:stage.attempt, input:stage.input, handoff:stage.handoff, messages, leaseEpoch:workflow.leaseEpoch,
+          ...(stage.model ? { model: stage.model } : {}),
           ...(stage.role === "reviewer" ? { expectedResult:{decision:"approved | rejected",review:"string"} } : {}) },
         timeoutMs:this.config.modelTimeoutMs };
       const result = agent.protocol === "codex"
-        ? await new CodexCliModelProvider(this.config.workspace, this.config.modelTimeoutMs, this.codexModel())
+        ? await new CodexCliModelProvider(this.config.workspace, this.config.modelTimeoutMs, stage.model ?? this.codexModel())
           .chat({ ...invocation, context: { ...invocation.context, gallonMode: "agent",
             sandbox: stage.role === "reviewer" || agent.metadata?.sandbox !== "workspace-write"
               ? "read-only" : "workspace-write" } }, controller.signal)
         : await adapter!.invoke(invocation,controller.signal);
-      if (controller.signal.aborted || this.collaboration.getWorkflow(key)?.dispatchId !== dispatchId) return;
+      if (this.collaboration.getWorkflow(key)?.dispatchId !== dispatchId) return;
+      uncertain = controller.signal.aborted || workflow.lease?.access === "write";
+      if (controller.signal.aborted) throw new Error("执行租约已失效，请核对原任务。");
       await this.collaboration.heartbeat(agent.id,result.status === "completed");
       for (const item of (result.events ?? []).slice(0,100)) {
-        await this.collaboration.recordEvent(key,"agent.event",{stageId:stage.id,agentId:agent.id,event:item});
+        await this.collaboration.recordEvent(key,"agent.event",{stageId:stage.id,agentId:agent.id,event:item},dispatchId);
       }
       if (result.status !== "completed") throw new Error(result.error || `Agent ${result.status}`);
       let value = result.result, action: "approve"|"reject"|"submit" = "submit";
@@ -520,11 +543,21 @@ export class Orchestrator {
         if (review?.decision === "approved") action = "approve";
         else if (review?.decision === "rejected") action = "reject";
         else throw new Error("Reviewer must return decision: approved or rejected");
-        value = review.review ?? review;
+        if (review.artifactId != null && review.artifactId !== stage.handoff?.artifact?.id) throw new Error("Stale review artifact");
+        value = review.findings || review.requiredChanges || review.evidence ? review : review.review ?? review;
       }
-      const after = this.collaboration.transition(key,stage.id,action,value,agent.id,dispatchId);
-      if (after.dispatch !== "running") return;
-    }
+      this.collaboration.transition(key,stage.id,action,value,agent.id,dispatchId,undefined,undefined,stage.handoff?.artifact?.id);
+    };
+    void run().catch(async error => {
+      if (this.collaboration.getWorkflow(key)?.dispatchId === dispatchId) {
+        await this.collaboration.failStage(key,stage.id,String(error),dispatchId,uncertain);
+      }
+    }).catch(() => console.error("Could not persist workflow failure",key)).finally(() => {
+      clearInterval(heartbeat);
+      if (this.controllers.get(key) === controller) this.controllers.delete(key);
+      try { this.resumeQueuedCollaborations(); }
+      catch (error) { console.error("Could not resume queued workflows",error); }
+    });
   }
 
   async initialize(): Promise<void> {

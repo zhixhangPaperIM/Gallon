@@ -91,6 +91,35 @@ export function createHttpServer(
         return writeJson(response,200,result);
       }
       if (method === "GET" && pathname === "/tasks") return writeJson(response,200,orchestrator.getTasks().reverse().slice(0,100).map(({id,instruction,status,updatedAt,approvalId,action})=>({id,instruction:instruction.slice(0,200),status,updatedAt,approvalId,action})));
+      if (pathname === "/collaboration/scheduler" && (method === "GET" || method === "POST")) {
+        if (method === "POST") {
+          orchestrator.collaboration.configure(await readJson(request));
+          orchestrator.resumeQueuedCollaborations();
+        }
+        return writeJson(response,200,orchestrator.collaboration.scheduler(config.workspace));
+      }
+      if (method === "GET" && pathname === "/collaboration/recovery") {
+        return writeJson(response,200,orchestrator.collaboration.recoveryPreview(config.workspace));
+      }
+      if (parts[0] === "collaboration" && parts[1] === "handles" && parts.length === 3) {
+        const body = method === "POST" ? await readJson(request) : {};
+        const w = orchestrator.collaboration.taskHandle(parts[2]);
+        if (method === "GET") {
+          const approval = w.dispatch === "waiting_approval" && w.approvalId ? orchestrator.approvals.get(w.approvalId) : undefined;
+          return writeJson(response,200,{workflow:w,approval});
+        }
+        if (method === "POST") {
+          if (w.status !== "active") return writeJson(response,200,{});
+          if (body.action === "cancel") orchestrator.cancelCollaboration(w.id,parts[2]);
+          else if (w.taskHandle?.form && w.dispatch === "waiting_approval" && w.approvalId && w.approvalId === body.approvalId) {
+            if (body.action === "approve") await orchestrator.startCollaboration(w.id,w.approvalId);
+            else if (body.action === "decline") orchestrator.cancelCollaboration(w.id,parts[2],w.approvalId);
+            else if (body.action === "refresh") await orchestrator.startCollaboration(w.id);
+            else throw new Error("Invalid task action");
+          }
+          return writeJson(response,200,{});
+        }
+      }
       if (method === "GET" && parts.length === 2 && parts[0] === "approvals") {
         const approval = orchestrator.approvals.get(parts[1]);
         return approval ? writeJson(response,200,approval) : writeJson(response,404,{error:"Approval not found"});
@@ -156,6 +185,7 @@ export function createHttpServer(
         return writeJson(response, 201, await orchestrator.collaboration.registerAgent({
           id: String(body.id ?? ""),
           name: String(body.name ?? ""),
+          model: body.model,
           endpoint: typeof body.endpoint === "string" ? body.endpoint : undefined,
           protocol: body.protocol === "http" || body.protocol === "process" || body.protocol === "local" || body.protocol === "codex"
             ? body.protocol
@@ -172,6 +202,11 @@ export function createHttpServer(
         return writeJson(response, 200, await orchestrator.collaboration.testAgentEndpoint(
           String(body.endpoint ?? ""),
         ));
+      }
+      if (method === "POST" && parts.length === 4
+        && parts[0] === "collaboration" && parts[1] === "agents" && parts[3] === "model") {
+        const body = await readJson(request);
+        return writeJson(response, 200, await orchestrator.collaboration.setAgentModel(parts[2], body.model));
       }
       if (method === "POST" && parts.length === 4
         && parts[0] === "collaboration" && parts[1] === "agents" && parts[3] === "heartbeat") {
@@ -205,6 +240,7 @@ export function createHttpServer(
           : [];
         return writeJson(response, 201, await orchestrator.collaboration.createWorkflow({
           instruction: String(body.instruction ?? ""),
+          requestId:body.requestId as string | undefined,
           stages,
           metadata: body.metadata && typeof body.metadata === "object"
             ? body.metadata as Record<string, unknown>
@@ -217,15 +253,28 @@ export function createHttpServer(
         if (!workflow) return writeJson(response,404,{error:"Workflow not found"});
         if (method === "GET") {
           if (parts.length === 3) return writeJson(response,200,workflow);
-          if (parts.length === 4 && op === "events") return writeJson(response,200,c.getEvents(key));
+          if (parts.length === 4 && op === "events") {
+            const after = Number(query.get("after") ?? 0);
+            if (!Number.isSafeInteger(after) || after < 0) throw new Error("Invalid event cursor");
+            return writeJson(response,200,c.getEvents(key).filter(item => item.seq! > after));
+          }
+          if (parts.length === 5 && op === "artifacts") return writeJson(response,200,c.artifact(key,parts[4]));
           if (parts.length === 4 && op === "messages") return writeJson(response,200,c.getMessages(key));
         }
         if (method === "POST") {
           const body = await readJson(request);
           if (parts.length === 4) {
+            if (op === "fork") return writeJson(response,201,c.fork(key,String(body.checkpointId ?? "")));
+            if (op === "verify") {
+              if (body.stopped !== true) throw new Error("Confirm that the previous writer has stopped");
+              const verified = c.confirmStopped(key,String(body.dispatchId ?? ""));
+              orchestrator.resumeQueuedCollaborations();
+              return writeJson(response,200,verified);
+            }
             if (op === "cancel") return writeJson(response,200,orchestrator.cancelCollaboration(key));
             if (op === "retry") { c.retry(key); return writeJson(response,202,await orchestrator.startCollaboration(key)); }
-            if (op === "start") return writeJson(response,202,await orchestrator.startCollaboration(key));
+            if (op === "start") return writeJson(response,202,await orchestrator.startCollaboration(key,undefined,
+              body.task === true ? {form:body.form === true} : undefined));
             if (op === "approve") {
               if (typeof body.approvalId !== "string" || !body.approvalId) throw new Error("approvalId is required");
               return writeJson(response,202,await orchestrator.startCollaboration(key, body.approvalId));
@@ -236,11 +285,11 @@ export function createHttpServer(
           }
           const action = parts[5];
           if (parts.length === 6 && op === "stages" && (action === "submit" || action === "approve" || action === "reject")) {
-            const stage = workflow.stages.find(t => t.id === parts[4]);
-            if ((stage?.attempt ?? 1)>1 && typeof body.revision !== "number") throw new Error("Stale workflow: revision is required on repeat attempts");
             const after = c.transition(key,parts[4],action,action === "submit" ? body.result : body.review,
-              String(body.agentId ?? ""),undefined,typeof body.revision === "number" ? body.revision : undefined);
-            return writeJson(response,200,after.status === "active" ? await orchestrator.startCollaboration(key) : after);
+              String(body.agentId ?? ""),undefined,typeof body.revision === "number" ? body.revision : undefined,
+              body.requestId as string | undefined,body.artifactId as string | undefined);
+            if (after.dispatch === "queued") orchestrator.resumeQueuedCollaborations();
+            return writeJson(response,200,c.getWorkflow(key));
           }
         }
       }
@@ -326,6 +375,10 @@ export async function serve(
     server.once("error", reject);
     server.listen(config.port, config.host, () => resolve());
   });
-  try { orchestrator.collaboration.recover(); } catch (error) { server.close(); throw error; }
+  // Bind first so a second launch cannot reconcile another server's live jobs.
+  // This synchronous pass finishes before the first request is processed.
+  server.once("close", () => orchestrator.stopScheduler());
+  try { orchestrator.startScheduler(); }
+  catch (error) { server.close(); throw error; }
   return server;
 }

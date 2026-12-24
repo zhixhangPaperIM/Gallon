@@ -1,5 +1,23 @@
 # 外部 Agent 接入配置
 
+## 异步执行（可选）
+
+`tools/paperim-mcp.mjs` 保留旧版 `initialize` 和普通 `tools/call`。支持 2026-07-28 的客户端可用 `server/discover` 查询扩展。在每次请求的 `params._meta` 中提供：
+
+```json
+{
+  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  "io.modelcontextprotocol/clientCapabilities": {
+    "extensions": { "io.modelcontextprotocol/tasks": {} },
+    "elicitation": { "form": {} }
+  }
+}
+```
+
+用 `paperim_create_workflow` 创建工作流，`paperim_start_workflow` 启动并取得 `taskId`。按 `pollIntervalMs` 调用 `tasks/get`。返回 `input_required` 时，向用户展示 `inputRequests` 内的计划；把用户的实际表单响应作为 `tasks/update` 的 `inputResponses`，键为当前审批编号。旧编号不会批准新计划。未声明表单能力时在 Gallon 界面审批。`tasks/cancel` 请求取消，随后用 `tasks/get` 确认状态。任务执行失败在 `completed` 的 `result.isError` 中表达。仅支持轮询，不推送订阅。
+
+桥接进程重启后可继续查询同一 `taskId`。未声明 Tasks 或为桥接器设置 `GALLON_MCP_TASKS=0` 时，启动工具返回普通工作流结果。参考 [Tasks 2026-07-28](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)。
+
 以下模板只包含连接方式和本地 PaperIM 地址，不包含任何密钥。把
 `<PAPERIM_REPO_ABSOLUTE_PATH>` 替换为仓库的绝对路径；Windows JSON 字符串中的
 反斜杠需要写成 `\\`。

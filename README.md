@@ -23,17 +23,26 @@ Windows 安装：
 npm run install:windows
 ```
 
-安装脚本会运行完整检查、建立全局 `paperim` CLI，并在桌面创建 `Gallon.lnk`。双击快捷方式会启动本地服务并打开控制台。
+安装脚本会运行完整检查、建立全局 `paperim` CLI，并在桌面和开始菜单创建 `Gallon.lnk`。启动服务时会在 Windows 通知区域显示 Gallon 图标；右键图标可重启或退出 Gallon，双击图标可打开控制台。
 
 ## 多 Agent 协作
 
 所有本机 Agent 通过 `builtin.collaboration` 使用同一条持久化协作总线。一个工作流可以排 worker、reviewer 和后续 worker 阶段；当前 Agent 提交后进入下一阶段，reviewer 可以批准交接或退回上一个 worker。消息、审核和 handoff 都写入本地事件记录。
+
+在 **Agents → 任务调度 → 并发设置** 调整全局、工作区、单个 Agent 的并发上限和租约时长（默认 2、2、1、60 秒）。同一工作流按阶段顺序执行；不同工作流的 Codex 只读阶段可以并行。可写 Codex、HTTP 和普通子进程独占工作区。收件箱由外部人员或程序处理，不计入自动派发名额。
+
+每次提交、通过或退回会保存检查点。打开任务详情的 **检查点与产物**，可以查看历史版本或从某次交接另开分支。分支默认暂停，不会回滚磁盘文件，也不会继承执行审批。重启时，只接续尚未领取且审批有效的阶段。写任务中断或取消后，如无法确定旧执行者已停止，在 **待核对** 中打开原任务，核对进程和产物后再解除占用。
 
 ```powershell
 paperim collab agents list
 paperim collab workflow create "实现并审核功能" --stages "builder:worker,reviewer:reviewer,integrator:worker"
 paperim collab workflow list
 paperim collab workflow inspect <workflow-id>
+gallon collab scheduler --json
+gallon collab recover --dry-run
+gallon collab workflow status <workflow-id>
+gallon collab workflow timeline <workflow-id> --after 0
+gallon collab workflow fork <workflow-id> --checkpoint <checkpoint-id>
 ```
 
 HTTP 接口从 `/collaboration/agents` 和 `/collaboration/workflows` 开始。完整请求示例见 [Agent Collaboration Plugin](docs/collaboration-plugin.md)。Gallon 的 Agents 页面可连接 Agent、创建工作流、提交结果、审核、退回及发送交接消息。
@@ -52,6 +61,10 @@ Codex++ 对话以只读权限运行；将 Codex++ 连接为 Agent 后，worker �
 ```powershell
 paperim collab agents register codex Codex --codex
 ```
+
+在 **Agents → 模型** 或首页选中执行 Agent 后，点击模型按钮即可更改该 Agent 的模型，也可在连接时设置。保存仅影响新建任务。Codex++ 本地 CLI 可固定本机目录中的模型、使用 CLI 默认，或跟随 Gallon（对话模型不是 Codex++ 时使用 CLI 默认）。其他连接可从目录选择或输入自定义 ID；Gallon 将 ID 放在收件箱的 `stage.model` 或 HTTP / JSONL 的 `context.model` 中，由接收端决定是否采用。不会改变连接方式或自动转发到模型供应商。
+
+注册时可附加 `--model <模型ID>`。已有连接使用 `gallon collab agents model <id> <模型ID>`；将最后一个参数换成 `--inherit` 可恢复原有行为，`--default` 则指定 Codex++ CLI 默认。HTTP 注册可传顶层 `model`，更改使用 `POST /collaboration/agents/<id>/model`，请求体为 `{"model":"模型ID"}`，传 `null` 恢复原有行为，空字符串表示 CLI 默认。工作流创建时保存各阶段的选择，审批和重试沿用该选择。
 
 选择单个 Agent 时会创建只含一个 worker 的工作流并自动回传结果；需要独立复核时，
 在 Agents 页面增加 reviewer 阶段。外部 Agent 可以通过 `tools/paperim-mcp.mjs`
@@ -100,9 +113,9 @@ Invoke-RestMethod http://127.0.0.1:37421/tasks `
 
 - 默认工作区：`C:\Gallon\workspace`
 - 工作区选择：`%APPDATA%\personal-agent\workspace.json`
-- 项目插件：`.paperim/plugins`
-- 用户插件：`%APPDATA%\paperim\plugins`
-- 状态文件：`%APPDATA%\paperim\state.json`
+- 项目插件：`.personal-agent/plugins`
+- 用户插件：`%APPDATA%\personal-agent\plugins`
+- 状态文件：`%APPDATA%\personal-agent\state.json`
 - 默认 SKILL 根目录：`%USERPROFILE%\.codex\skills`
 - 可用环境变量见 `paperim --help`
 
@@ -110,4 +123,4 @@ Invoke-RestMethod http://127.0.0.1:37421/tasks `
 
 ## 当前边界
 
-浏览器、语音和图像媒体已经提供连接器边界，但具体服务需要配置对应适配器。MCP、A2A 和 DSH 适配器保留在统一 Agent/Connector 接口之后，尚未进入首版关键路径。
+本地 MCP 桥支持普通工具和可选的 Tasks 轮询、用户表单审批与取消，见 [接入配置](docs/integration-configs.md)。浏览器、语音和媒体仍需配置对应适配器；完整 A2A 与专用 DSH 执行适配器未内置。

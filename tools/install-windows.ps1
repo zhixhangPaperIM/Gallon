@@ -34,6 +34,7 @@ HTTP API：http://127.0.0.1:37421
 MCP Bridge：$ProjectRoot\tools\paperim-mcp.mjs
 缓存：本项目未发现独立缓存目录，运行状态保留在 %APPDATA%\personal-agent
 默认工作区：C:\Gallon\workspace（可在设置中选择或新建项目）
+通知区域：启动 Gallon 后显示托盘图标，右键可重启或退出
 "@ | ForEach-Object {
   [IO.File]::WriteAllText(
     (Join-Path $appData "INSTALL.txt"),

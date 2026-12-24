@@ -6,6 +6,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createHttpServer } from "../../src/server/http-server.js";
 import { Orchestrator } from "../../src/core/orchestrator.js";
 import { StateStore } from "../../src/state/store.js";
+import { CollaborationService } from "../../src/collaboration/service.js";
+import { ProcessAgentAdapter } from "../../src/agents/adapters.js";
+import type { AgentInvocation } from "../../src/types.js";
 import type { PersonalAgentConfig } from "../../src/types.js";
 
 async function jsonRequest(
@@ -136,6 +139,12 @@ test("HTTP collaboration API completes worker-reviewer handoff", async () => {
       method: "POST",
       body: JSON.stringify({ id: "single-agent", name: "Single Agent" }),
     });
+    const modelRoute = "/collaboration/agents/single-agent/model";
+    const update = (model: unknown) => ({ method: "POST", body: JSON.stringify({ model }) });
+    assert.equal((await jsonRequest(baseUrl, modelRoute, update("vendor/model-a"))).model, "vendor/model-a");
+    for (const value of [undefined, 42, "../bad", ""]) {
+      assert.equal((await fetch(baseUrl + modelRoute, { ...update(value), headers: { "content-type": "application/json" } })).status, 400);
+    }
     const single = await jsonRequest(baseUrl, "/collaboration/workflows", {
       method: "POST",
       body: JSON.stringify({
@@ -148,7 +157,9 @@ test("HTTP collaboration API completes worker-reviewer handoff", async () => {
       body: JSON.stringify({}),
     });
     assert.equal(waiting.dispatch, "waiting_agent");
+    assert.equal((await jsonRequest(baseUrl, modelRoute, update(null))).model, undefined);
     const inbox = await jsonRequest(baseUrl, "/collaboration/agents/single-agent/inbox");
+    assert.equal(inbox[0].stage.model, "vendor/model-a");
     assert.equal(inbox.some((item: { workflow: { id: string } }) => item.workflow.id === single.id), true);
     const completedSingle = await jsonRequest(
       baseUrl,
@@ -163,4 +174,41 @@ test("HTTP collaboration API completes worker-reviewer handoff", async () => {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("approved stages dispatch their own saved models and permissions across settings changes", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "gallon-models-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = new StateStore(path.join(dir, "state.json"));
+  const orchestrator = new Orchestrator({ homeDir: dir, workspace: dir, host: "127.0.0.1", port: 0,
+    modelTimeoutMs: 5000, pluginPaths: [], skillRoot: dir, skillAllowlist: [] }, state);
+  await orchestrator.initialize();
+  const service = new CollaborationService(state, async () => ({ available: true,
+    models: ["build", "review"].map(id => ({ id, name: id })) }));
+  await state.setConversationModel({ provider: "codex-cli", model: "chat" });
+  for (const id of ["build", "review"]) {
+    await service.registerAgent({ id, name: id, protocol: "codex", metadata: { sandbox: "workspace-write" }, model: id });
+  }
+  await assert.rejects(service.setAgentModel("build", "unknown"), /catalog/);
+  const create = () => orchestrator.collaboration.createWorkflow({ instruction: "test", stages: [{agentId:"build"},{agentId:"review"}] });
+  const flow = await create();
+  const approval = await orchestrator.startCollaboration(flow.id);
+  assert.equal(approval.dispatch, "waiting_approval");
+  assert.deepEqual((state.getApproval(approval.approvalId!)!.preview.stages as {model:string}[]).map(s=>s.model), ["build", "review"]);
+  await service.setAgentModel("build", null);
+  await service.setAgentModel("review", "");
+  assert.deepEqual((await create()).stages.map(s=>s.model), ["chat", ""]);
+  await state.setConversationModel({provider:"magpie",model:"other"});
+  assert.deepEqual((await create()).stages.map(s=>s.model), ["", ""]);
+  const calls: unknown[] = [];
+  t.mock.method(ProcessAgentAdapter.prototype, "invoke", async (job: AgentInvocation) => {
+    calls.push([job.context?.model, job.context?.sandbox]);
+    const text = job.context?.role === "reviewer" ? JSON.stringify({decision:"approved",review:"ok"}) : "done";
+    return { status: "completed", result: {text} };
+  });
+  await orchestrator.startCollaboration(flow.id, approval.approvalId);
+  await new Promise(resolve=>setImmediate(resolve));
+  const done = service.getWorkflow(flow.id)!;
+  assert.equal(done.status, "completed", done.stages.at(-1)?.error);
+  assert.deepEqual(calls, [["build","workspace-write"],["review","read-only"]]);
 });

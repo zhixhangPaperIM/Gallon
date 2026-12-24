@@ -33,6 +33,49 @@ reviewer active
 
 Only the current stage can be changed. The service checks the stage owner when an Agent identity is supplied, so an Agent cannot submit work on behalf of another stage owner.
 
+## Shared workspace dispatch queue
+
+Each approved automatic stage joins the queue in enqueue order. At most one stage
+per workflow can run. Only read-only Codex stages may overlap in a workspace.
+An earlier waiting writer blocks later readers. A busy read-only Agent may be
+skipped to allow another available Agent to run. These limits apply to automatic
+collaboration stages, not direct plugin tasks, inbox clients or unrelated processes.
+HTTP Agent and JSONL/process interfaces do not enforce read-only workspaces, so they
+are conservatively scheduled as writers, including when a stage is labelled reviewer.
+
+`GET /collaboration/scheduler` returns `running`, `queued`, `verification` and `limits`.
+POST a partial limits object to the same route, e.g.
+`{"global":3,"workspace":2,"perAgent":1,"leaseSeconds":60}`. Counts must be integers
+1–32; the scheduler renews at one third of the lease (10–3600 seconds). Changes apply
+to new claims. The scheduler heartbeat measures ownership, not model progress.
+
+The server binds its port before reconciling work. A queued stage must pass
+approval checks again. Expired or changed plans return to `waiting_approval`.
+The owner, dispatch ID and lease expiry fence late results. A lost lease or
+uncertain cancellation of a writer blocks its workspace until the user checks
+the external process and outputs. `GET /collaboration/recovery` previews actions.
+`POST /collaboration/workflows/{id}/verify` with `{"stopped":true,"dispatchId":"..."}`
+releases the hold; `/retry` separately requests a new approval. It never kills
+an unknown writer. An HTTP disconnect does not prove that a remote job stopped.
+
+## Checkpoints and review
+
+Workflow creation and stage submissions accept an optional `requestId` (1–128
+letters, digits, dots, colons, underscores or dashes). Repeating the same request
+returns current state without advancing twice; conflicting reuse fails. Repeat
+attempts require `revision` from a fresh read. Pass the handoff's `artifactId`
+(`stage.handoff.artifact.id`) when reviewing. The decision records the output
+version, reviewer and timestamp. Three review rejections stop automatic rework;
+technical retries are counted separately.
+
+`GET /collaboration/workflows/{id}/events?after=42` returns only newer events.
+Each completed transition saves its checkpoint with the next stage in the same
+atomic JSON snapshot. `GET /collaboration/workflows/{id}/artifacts/{artifactId}`
+reads the submitted JSON result, not current filesystem contents. POST
+`{"checkpointId":"..."}` to `/collaboration/workflows/{id}/fork` to create a
+paused branch at the next stage, without replaying previous stages or reusing
+authorization. Use `/start` to continue. Disk changes are not reverted.
+
 ## HTTP API
 
 Register an Agent:
