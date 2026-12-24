@@ -1,0 +1,30 @@
+{
+  "id": "builtin.collaboration",
+  "version": "0.1.0",
+  "kind": "connector",
+  "displayName": "Agent Collaboration",
+  "description": "Shared local Agent bus for messages, handoffs and reviewer gates.",
+  "entry": "builtin",
+  "capabilities": [
+    "collaboration.agent.register",
+    "collaboration.agent.list",
+    "collaboration.workflow.create",
+    "collaboration.workflow.list",
+    "collaboration.workflow.inspect",
+    "collaboration.message.send",
+    "collaboration.stage.submit",
+    "collaboration.stage.approve",
+    "collaboration.stage.reject"
+  ],
+  "approval": {
+    "collaboration.agent.register": "none",
+    "collaboration.agent.list": "none",
+    "collaboration.workflow.create": "none",
+    "collaboration.workflow.list": "none",
+    "collaboration.workflow.inspect": "none",
+    "collaboration.message.send": "none",
+    "collaboration.stage.submit": "none",
+    "collaboration.stage.approve": "none",
+    "collaboration.stage.reject": "none"
+  }
+}
